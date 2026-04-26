@@ -999,6 +999,105 @@ select {
   gap: 12px;
 }
 
+.solution-markdown {
+  color: var(--text);
+  line-height: 1.7;
+  overflow-x: auto;
+}
+
+.solution-markdown > :first-child {
+  margin-top: 0;
+}
+
+.solution-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.solution-markdown p,
+.solution-markdown ul,
+.solution-markdown ol,
+.solution-markdown blockquote,
+.solution-markdown pre,
+.solution-markdown table {
+  margin: 0 0 12px;
+}
+
+.solution-markdown ul,
+.solution-markdown ol {
+  padding-left: 1.4rem;
+}
+
+.solution-markdown li + li {
+  margin-top: 6px;
+}
+
+.solution-markdown h1,
+.solution-markdown h2,
+.solution-markdown h3,
+.solution-markdown h4,
+.solution-markdown h5,
+.solution-markdown h6 {
+  margin: 0 0 10px;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.solution-markdown code {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: 0.92em;
+  background: rgba(71, 55, 36, 0.08);
+  border-radius: 6px;
+  padding: 0.14em 0.38em;
+}
+
+.solution-markdown pre {
+  background: rgba(71, 55, 36, 0.06);
+  border: 1px solid rgba(71, 55, 36, 0.08);
+  border-radius: 12px;
+  padding: 12px 14px;
+  overflow-x: auto;
+}
+
+.solution-markdown pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.solution-markdown blockquote {
+  margin-left: 0;
+  padding: 10px 14px;
+  border-left: 4px solid rgba(215, 111, 48, 0.45);
+  background: rgba(255, 248, 240, 0.9);
+  color: var(--muted);
+}
+
+.solution-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 420px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(71, 55, 36, 0.1);
+}
+
+.solution-markdown th,
+.solution-markdown td {
+  border: 1px solid rgba(71, 55, 36, 0.1);
+  padding: 10px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.solution-markdown th {
+  background: rgba(255, 248, 240, 0.95);
+  font-weight: 600;
+}
+
+.solution-markdown a {
+  color: var(--accent-deep);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
 .solution-item button {
   justify-self: start;
 }

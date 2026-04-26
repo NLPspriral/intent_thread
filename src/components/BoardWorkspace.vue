@@ -3,10 +3,10 @@ import { computed, watch } from 'vue';
 import {
   PRIORITY_META,
   STATUS_META,
-  ensureSelectedDemandVisible,
   getBoardColumns,
   getFilteredDemands,
   getMetricsCards,
+  getVisibleDemandSelection,
   openDemandDetail,
   resetFilters,
 } from '../demandBoard.js';
@@ -34,7 +34,7 @@ const emptyState = computed(() =>
 watch(
   filteredDemands,
   (visibleDemands) => {
-    ensureSelectedDemandVisible(visibleDemands);
+    state.selectedId = getVisibleDemandSelection(visibleDemands);
   },
   { immediate: true }
 );
@@ -144,7 +144,6 @@ function handleResetFilters() {
                 <span class="priority-badge" :class="PRIORITY_META[demand.priority].className">
                   {{ PRIORITY_META[demand.priority].label }}
                 </span>
-                <span class="tag">{{ demand.category }}</span>
                 <span class="tag">{{ demand.sources[0]?.sourceName }}</span>
               </div>
               <div class="card-footer">
@@ -183,7 +182,6 @@ function handleResetFilters() {
                   <span class="priority-badge" :class="PRIORITY_META[demand.priority].className">
                     {{ PRIORITY_META[demand.priority].label }}
                   </span>
-                  <span class="tag">{{ demand.category }}</span>
                   <span class="tag">{{ demand.sources[0]?.sourceName }}</span>
                 </div>
                 <div class="card-footer">

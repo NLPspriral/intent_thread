@@ -73,6 +73,10 @@ export function ensureSelectedDemandVisible(visibleDemands = getFilteredDemands(
   }
 }
 
+export function getVisibleDemandSelection(visibleDemands = getFilteredDemands()) {
+  return visibleDemands.some((item) => item.id === state.selectedId) ? state.selectedId : visibleDemands[0]?.id ?? null;
+}
+
 export function getMetricsCards(visibleDemands = getFilteredDemands()) {
   const activeDemands = state.demands.filter((item) => item.status !== 'deleted');
   const confirmedDemands = state.demands.filter((item) => item.status === 'confirmed');

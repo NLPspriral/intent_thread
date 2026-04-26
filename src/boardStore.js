@@ -1,12 +1,11 @@
 import { reactive, toRaw } from 'vue';
-import { DEFAULT_ACCOUNT_SETTINGS, EXAMPLE_DEMANDS, ROOT_ACCOUNT_EMAIL } from './exampleInfo.js';
+import { ROOT_ACCOUNT_EMAIL } from './exampleInfo.js';
 
 export const state = reactive({
   demands: [],
   userDemandsByEmail: {},
   userAccountSettingsByEmail: {},
   sourceImport: {
-    items: [],
     isUploading: false,
     timerIds: [],
     boundEmail: '',
@@ -37,35 +36,6 @@ function clonePlain(value) {
   return structuredClone(toRaw(value));
 }
 
-function mergeAccountSettings(settings = {}) {
-  return {
-    dataSources: {
-      ...clonePlain(DEFAULT_ACCOUNT_SETTINGS.dataSources),
-      ...(settings.dataSources ?? {}),
-    },
-    automationPermissions: {
-      ...clonePlain(DEFAULT_ACCOUNT_SETTINGS.automationPermissions),
-      ...(settings.automationPermissions ?? {}),
-    },
-  };
-}
-
-function hasNonDefaultAccountSettings(settings = {}) {
-  const merged = mergeAccountSettings(settings);
-
-  return (
-    merged.dataSources.importedPaths.length > 0 ||
-    merged.dataSources.uploadedFiles.length > 0 ||
-    merged.automationPermissions.mode !== DEFAULT_ACCOUNT_SETTINGS.automationPermissions.mode ||
-    merged.automationPermissions.forceExternalConfirm !==
-      DEFAULT_ACCOUNT_SETTINGS.automationPermissions.forceExternalConfirm ||
-    merged.automationPermissions.allowCalendarAutomation !==
-      DEFAULT_ACCOUNT_SETTINGS.automationPermissions.allowCalendarAutomation ||
-    merged.automationPermissions.allowBrowserAutomation !==
-      DEFAULT_ACCOUNT_SETTINGS.automationPermissions.allowBrowserAutomation
-  );
-}
-
 export function normalizeEmail(email) {
   return String(email ?? '').trim().toLowerCase();
 }
@@ -85,7 +55,17 @@ export function getAccountInitials(name, email) {
 }
 
 export function createInitialWorkspaceForUser(email) {
-  return normalizeEmail(email) === ROOT_ACCOUNT_EMAIL ? clonePlain(EXAMPLE_DEMANDS) : [];
+  return normalizeEmail(email) === ROOT_ACCOUNT_EMAIL ? [] : [];
+}
+
+export function replaceCurrentUserWorkspace(demands) {
+  if (!state.account.isLoggedIn || !state.account.email) return;
+
+  const normalizedEmail = normalizeEmail(state.account.email);
+  const nextDemands = Array.isArray(demands) ? clonePlain(demands) : [];
+  state.userDemandsByEmail[normalizedEmail] = nextDemands;
+  state.demands = clonePlain(nextDemands);
+  state.selectedId = state.demands[0]?.id ?? null;
 }
 
 export function ensureUserWorkspace(email) {
@@ -99,32 +79,12 @@ export function ensureUserWorkspace(email) {
   return state.userDemandsByEmail[normalizedEmail];
 }
 
-export function ensureUserAccountSettings(email) {
+function readUserWorkspace(email) {
   const normalizedEmail = normalizeEmail(email);
-  if (!normalizedEmail) {
-    return mergeAccountSettings();
-  }
+  if (!normalizedEmail) return [];
 
-  if (
-    !state.userAccountSettingsByEmail[normalizedEmail] ||
-    typeof state.userAccountSettingsByEmail[normalizedEmail] !== 'object'
-  ) {
-    state.userAccountSettingsByEmail[normalizedEmail] = mergeAccountSettings();
-  } else {
-    state.userAccountSettingsByEmail[normalizedEmail] = mergeAccountSettings(
-      state.userAccountSettingsByEmail[normalizedEmail]
-    );
-  }
-
-  return state.userAccountSettingsByEmail[normalizedEmail];
-}
-
-export function getCurrentUserSettings() {
-  if (!state.account.isLoggedIn || !state.account.email) {
-    return mergeAccountSettings();
-  }
-
-  return ensureUserAccountSettings(state.account.email);
+  const existingWorkspace = state.userDemandsByEmail[normalizedEmail];
+  return Array.isArray(existingWorkspace) ? existingWorkspace : createInitialWorkspaceForUser(normalizedEmail);
 }
 
 export function syncDemandsForCurrentUser() {
@@ -134,7 +94,7 @@ export function syncDemandsForCurrentUser() {
     return;
   }
 
-  state.demands = clonePlain(ensureUserWorkspace(state.account.email));
+  state.demands = clonePlain(readUserWorkspace(state.account.email));
   if (!state.demands.some((item) => item.id === state.selectedId)) {
     state.selectedId = null;
   }
@@ -144,30 +104,6 @@ export function persistCurrentUserWorkspace() {
   if (!state.account.isLoggedIn || !state.account.email) return;
 
   state.userDemandsByEmail[normalizeEmail(state.account.email)] = clonePlain(state.demands);
-}
-
-export function persistCurrentUserAccountSettings(nextSettings = null) {
-  if (!state.account.isLoggedIn || !state.account.email) return mergeAccountSettings(nextSettings ?? {});
-
-  const normalizedEmail = normalizeEmail(state.account.email);
-  const currentSettings = ensureUserAccountSettings(state.account.email);
-  const mergedSettings = nextSettings
-    ? mergeAccountSettings({
-        ...currentSettings,
-        ...nextSettings,
-        dataSources: {
-          ...currentSettings.dataSources,
-          ...(nextSettings.dataSources ?? {}),
-        },
-        automationPermissions: {
-          ...currentSettings.automationPermissions,
-          ...(nextSettings.automationPermissions ?? {}),
-        },
-      })
-    : mergeAccountSettings(currentSettings);
-
-  state.userAccountSettingsByEmail[normalizedEmail] = mergedSettings;
-  return mergedSettings;
 }
 
 export async function hydrateBoardState() {
@@ -185,36 +121,13 @@ export async function hydrateBoardState() {
         state.userDemandsByEmail[ROOT_ACCOUNT_EMAIL] = structuredClone(result.data.demands);
       }
 
-      if (result.data.userAccountSettingsByEmail && typeof result.data.userAccountSettingsByEmail === 'object') {
-        state.userAccountSettingsByEmail = structuredClone(result.data.userAccountSettingsByEmail);
-      }
-
       if (result.data.account && typeof result.data.account === 'object') {
-        const {
-          dataSources: legacyDataSources,
-          automationPermissions: legacyAutomationPermissions,
-          ...restAccount
-        } = result.data.account;
-        const mergedSettings = mergeAccountSettings({
-          dataSources: legacyDataSources,
-          automationPermissions: legacyAutomationPermissions,
-        });
+        const { dataSources, automationPermissions, ...restAccount } = result.data.account;
         state.account = {
           ...state.account,
           ...restAccount,
           isLoggedIn: false,
         };
-
-        const legacySettingsOwner = normalizeEmail(result.data.account.email) || ROOT_ACCOUNT_EMAIL;
-        if (
-          hasNonDefaultAccountSettings({
-            dataSources: legacyDataSources,
-            automationPermissions: legacyAutomationPermissions,
-          }) &&
-          !state.userAccountSettingsByEmail[legacySettingsOwner]
-        ) {
-          state.userAccountSettingsByEmail[legacySettingsOwner] = mergedSettings;
-        }
       }
     } else if (result?.ok === false) {
       console.error('Failed to load encrypted demands:', result.error);
@@ -232,10 +145,8 @@ export async function persistBoardState() {
 
   try {
     persistCurrentUserWorkspace();
-    persistCurrentUserAccountSettings();
     const result = await store.save({
       userDemandsByEmail: clonePlain(state.userDemandsByEmail),
-      userAccountSettingsByEmail: clonePlain(state.userAccountSettingsByEmail),
       account: {
         ...clonePlain(state.account),
         isLoggedIn: false,

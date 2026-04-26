@@ -6,7 +6,7 @@ const pendingContext = computed(() => getPendingSolutionContext());
 </script>
 
 <template>
-  <div class="modal" :class="{ open: boardUiState.confirmModalOpen }" :aria-hidden="String(!boardUiState.confirmModalOpen)">
+  <div v-if="boardUiState.confirmModalOpen" class="modal open" aria-hidden="false">
     <div class="modal-scrim" @click="closeModal"></div>
     <section class="modal-panel">
       <p class="section-kicker">执行前确认</p>

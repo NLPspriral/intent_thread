@@ -3,8 +3,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const isDev = !app.isPackaged;
+const useDevServer = process.env.ELECTRON_RENDERER_MODE === 'dev-server';
 const DATA_FILE = 'demands.enc';
+const SETTINGS_FILE = 'settings.enc';
 const AUTH_FILE = 'auth.enc';
 const DEFAULT_ACCOUNT = {
   email: 'root@example',
@@ -21,6 +22,10 @@ function getAuthFilePath() {
   return path.join(app.getPath('userData'), AUTH_FILE);
 }
 
+function getSettingsFilePath() {
+  return path.join(app.getPath('userData'), SETTINGS_FILE);
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 900,
@@ -30,7 +35,7 @@ function createWindow() {
     }
   });
 
-  if (isDev) {
+  if (useDevServer) {
     win.loadURL('http://127.0.0.1:5173');
   } else {
     win.loadFile(path.join(__dirname, '../dist/index.html'));
@@ -85,6 +90,35 @@ async function saveEncryptedDemands(_, payload) {
     return {
       ok: false,
       error: error instanceof Error ? error.message : 'Failed to save encrypted demands.',
+    };
+  }
+}
+
+async function loadEncryptedSettings() {
+  try {
+    const filePath = getSettingsFilePath();
+    return { ok: true, data: await readEncryptedJson(filePath) };
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      return { ok: true, data: null };
+    }
+
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Failed to load encrypted user settings.',
+    };
+  }
+}
+
+async function saveEncryptedSettings(_, payload) {
+  try {
+    const filePath = getSettingsFilePath();
+    await writeEncryptedJson(filePath, payload);
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Failed to save encrypted user settings.',
     };
   }
 }
@@ -199,11 +233,38 @@ async function pickSourcePaths() {
   }
 }
 
+async function readSourceFiles(_, paths) {
+  try {
+    const filePaths = Array.isArray(paths) ? paths : [];
+    const records = await Promise.all(
+      filePaths.map(async (filePath) => {
+        const content = await fs.readFile(filePath);
+        return {
+          path: filePath,
+          name: path.basename(filePath),
+          size: content.byteLength,
+          contentBase64: content.toString('base64'),
+        };
+      })
+    );
+
+    return { ok: true, files: records };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Failed to read source files.',
+    };
+  }
+}
+
 app.whenReady().then(() => {
   ipcMain.handle('demands:load', loadEncryptedDemands);
   ipcMain.handle('demands:save', saveEncryptedDemands);
+  ipcMain.handle('settings:load', loadEncryptedSettings);
+  ipcMain.handle('settings:save', saveEncryptedSettings);
   ipcMain.handle('auth:login', loginWithPassword);
   ipcMain.handle('sources:pick-paths', pickSourcePaths);
+  ipcMain.handle('sources:read-files', readSourceFiles);
   createWindow();
 
   app.on('activate', () => {
@@ -222,6 +283,9 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   ipcMain.removeHandler('demands:load');
   ipcMain.removeHandler('demands:save');
+  ipcMain.removeHandler('settings:load');
+  ipcMain.removeHandler('settings:save');
   ipcMain.removeHandler('auth:login');
   ipcMain.removeHandler('sources:pick-paths');
+  ipcMain.removeHandler('sources:read-files');
 });

@@ -4,11 +4,13 @@ import { state } from '../boardStore.js';
 import {
   accountUiState,
   closeAccountPanel,
+  fetchRemoteDemands,
   getCurrentAccountSettings,
   getAccountPanelInitials,
   getSourceFileName,
   getSourceStatusLabel,
   handleLogout,
+  isProfileDirty,
   isAutomationDirty,
   pickSourceFiles,
   removeSourceImportItem,
@@ -19,9 +21,14 @@ import {
 } from '../accountSettings.js';
 
 const accountInitials = computed(() => getAccountPanelInitials());
+const currentAccountSettings = computed(() => getCurrentAccountSettings());
+const isProfileDirtyState = computed(() => isProfileDirty());
+const isAutomationDirtyState = computed(() => isAutomationDirty());
+const selectedSourceItems = computed(() => accountUiState.sourceDraft.items);
+const isUploadingSources = computed(() => state.sourceImport.isUploading);
 const uploadedFiles = computed(() =>
-  Array.isArray(getCurrentAccountSettings().dataSources.uploadedFiles)
-    ? getCurrentAccountSettings().dataSources.uploadedFiles.slice().reverse()
+  Array.isArray(currentAccountSettings.value.dataSources.uploadedFiles)
+    ? currentAccountSettings.value.dataSources.uploadedFiles.slice().reverse()
     : []
 );
 
@@ -95,7 +102,7 @@ function feedbackClass(tone) {
 
               <label class="field">
                 <span>显示名称</span>
-                <input v-model="accountUiState.accountForm.displayName" type="text" placeholder="请输入显示名称" />
+                <input v-model="accountUiState.profileDraft.displayName" type="text" placeholder="请输入显示名称" />
               </label>
 
               <label class="field">
@@ -104,9 +111,16 @@ function feedbackClass(tone) {
               </label>
 
               <div class="account-actions">
-                <button class="primary-btn" type="button" @click="saveAccountProfile">保存资料</button>
+                <button class="primary-btn" type="button" :disabled="!isProfileDirtyState" @click="saveAccountProfile">保存资料</button>
+                <button class="ghost-btn" type="button" :disabled="accountUiState.isFetchingRemoteDemands" @click="fetchRemoteDemands">
+                  {{ accountUiState.isFetchingRemoteDemands ? '获取中...' : '从远端获取需求卡片' }}
+                </button>
                 <button class="ghost-btn" type="button" @click="handleLogout">退出登录</button>
               </div>
+
+              <p class="form-feedback" :class="feedbackClass(accountUiState.remoteDemandFeedback.tone)" aria-live="polite">
+                {{ accountUiState.remoteDemandFeedback.message }}
+              </p>
             </section>
 
             <section v-show="state.account.activeSection === 'sources'" class="settings-section">
@@ -124,24 +138,24 @@ function feedbackClass(tone) {
                 </div>
 
                 <div class="source-import-toolbar">
-                  <button class="primary-btn" type="button" :disabled="state.sourceImport.isUploading" @click="pickSourceFiles">
-                    {{ state.sourceImport.isUploading ? '上传中...' : '选择多个文件' }}
+                  <button class="primary-btn" type="button" :disabled="isUploadingSources" @click="pickSourceFiles">
+                    {{ isUploadingSources ? '上传中...' : '选择多个文件' }}
                   </button>
-                  <button class="ghost-btn" type="button" :disabled="!state.sourceImport.items.length" @click="submitSourceUpload">
-                    {{ state.sourceImport.isUploading ? '取消上传' : '提交上传' }}
+                  <button class="ghost-btn" type="button" :disabled="!selectedSourceItems.length" @click="submitSourceUpload">
+                    {{ isUploadingSources ? '取消上传' : '提交上传' }}
                   </button>
                 </div>
 
                 <section class="source-file-box" aria-label="已选择的本地文件">
                   <div class="source-file-box-header">
                     <span>已选择的本地文件</span>
-                    <span class="tag">{{ state.sourceImport.items.length }} 个文件</span>
+                    <span class="tag">{{ selectedSourceItems.length }} 个文件</span>
                   </div>
 
                   <div class="source-file-list">
-                    <div v-if="!state.sourceImport.items.length" class="source-file-empty">尚未选择本地文件</div>
+                    <div v-if="!selectedSourceItems.length" class="source-file-empty">尚未选择本地文件</div>
 
-                    <article v-for="item in state.sourceImport.items" :key="item.id" class="source-file-item">
+                    <article v-for="item in selectedSourceItems" :key="item.id" class="source-file-item">
                       <div class="source-file-topline">
                         <div class="source-file-title">
                           <strong :title="item.path">{{ getSourceFileName(item.path) }}</strong>
@@ -149,7 +163,7 @@ function feedbackClass(tone) {
                         </div>
 
                         <button
-                          v-if="!state.sourceImport.isUploading && item.status === 'idle'"
+                          v-if="!isUploadingSources && item.status === 'idle'"
                           class="source-remove-btn"
                           type="button"
                           aria-label="取消选择该文件"
@@ -163,7 +177,7 @@ function feedbackClass(tone) {
                         </span>
                       </div>
 
-                      <template v-if="state.sourceImport.isUploading || item.status !== 'idle'">
+                      <template v-if="isUploadingSources || item.status !== 'idle'">
                         <div class="source-progress" aria-hidden="true">
                           <div class="source-progress-bar" :class="item.status === 'success' ? 'success' : item.status === 'failed' ? 'failed' : ''" :style="{ width: `${item.progress}%` }"></div>
                         </div>
@@ -214,7 +228,7 @@ function feedbackClass(tone) {
 
               <label class="field">
                 <span>默认执行策略</span>
-                <select v-model="accountUiState.automationForm.mode">
+                <select v-model="accountUiState.automationDraft.mode">
                   <option value="confirm_every_time">每次执行前确认</option>
                   <option value="allow_safe_only">仅允许低风险自动化</option>
                   <option value="manual_only">仅提供建议，不自动执行</option>
@@ -226,7 +240,7 @@ function feedbackClass(tone) {
                   <strong>外部写入前强制确认</strong>
                   <p>涉及日历、待办、消息发送或第三方平台写入时，始终要求再次确认。</p>
                 </div>
-                <input v-model="accountUiState.automationForm.forceExternalConfirm" type="checkbox" />
+                <input v-model="accountUiState.automationDraft.forceExternalConfirm" type="checkbox" />
               </label>
 
               <div class="permission-grid">
@@ -235,7 +249,7 @@ function feedbackClass(tone) {
                     <strong>允许创建日历/提醒</strong>
                     <p>允许系统在确认规则下自动创建提醒事项。</p>
                   </div>
-                  <input v-model="accountUiState.automationForm.allowCalendarAutomation" type="checkbox" />
+                  <input v-model="accountUiState.automationDraft.allowCalendarAutomation" type="checkbox" />
                 </label>
 
                 <label class="source-control-item">
@@ -243,12 +257,12 @@ function feedbackClass(tone) {
                     <strong>允许打开外部链接</strong>
                     <p>允许系统打开比价页、资源页或相关第三方入口。</p>
                   </div>
-                  <input v-model="accountUiState.automationForm.allowBrowserAutomation" type="checkbox" />
+                  <input v-model="accountUiState.automationDraft.allowBrowserAutomation" type="checkbox" />
                 </label>
               </div>
 
               <div class="account-actions">
-                <button class="primary-btn" type="button" :disabled="!isAutomationDirty()" @click="saveAutomationSettings">
+                <button class="primary-btn" type="button" :disabled="!isAutomationDirtyState" @click="saveAutomationSettings">
                   更改自动化权限设置
                 </button>
               </div>

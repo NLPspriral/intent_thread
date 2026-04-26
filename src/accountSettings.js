@@ -1,16 +1,21 @@
 import { nextTick, reactive } from 'vue';
 import {
   getAccountInitials,
-  getCurrentUserSettings,
   hydrateBoardState,
   normalizeEmail,
   nowLabel,
   persistBoardState,
-  persistCurrentUserAccountSettings,
   persistCurrentUserWorkspace,
+  replaceCurrentUserWorkspace,
   state,
   syncDemandsForCurrentUser,
 } from './boardStore.js';
+import {
+  getCurrentUserSettings,
+  hydrateUserSettings,
+  patchCurrentUserSettings,
+  persistUserSettings,
+} from './userSettingsStore.js';
 
 export const accountUiState = reactive({
   accountPanelOpen: false,
@@ -22,22 +27,45 @@ export const accountUiState = reactive({
     feedbackTone: 'error',
     isSubmitting: false,
   },
-  accountForm: {
+  profileDraft: {
     displayName: '',
   },
-  automationForm: {
+  automationDraft: {
     mode: 'confirm_every_time',
     forceExternalConfirm: true,
     allowCalendarAutomation: true,
     allowBrowserAutomation: false,
   },
+  sourceDraft: {
+    items: [],
+  },
   sourceImportFeedback: {
     message: '',
     tone: 'error',
   },
+  remoteDemandFeedback: {
+    message: '',
+    tone: 'error',
+  },
+  isFetchingRemoteDemands: false,
+  draftOwnerEmail: '',
 });
 
 let initialized = false;
+let activeUploadController = null;
+let suppressAccountToggleUntil = 0;
+
+function getApiUrl(path) {
+  const normalizedPath = String(path).startsWith('/') ? path : `/${path}`;
+  const isElectron = globalThis.document?.documentElement?.dataset?.electron === 'true';
+  const isFileProtocol = globalThis.location?.protocol === 'file:';
+
+  if (isElectron && isFileProtocol) {
+    return `http://127.0.0.1:8000${normalizedPath}`;
+  }
+
+  return normalizedPath;
+}
 
 function getAuthStore() {
   return window.authStore ?? null;
@@ -45,6 +73,15 @@ function getAuthStore() {
 
 function getSourcePicker() {
   return window.sourcePicker ?? null;
+}
+
+function base64ToBlob(base64, type = 'application/octet-stream') {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return new Blob([bytes], { type });
 }
 
 function updateLoginFeedback(message, tone = 'error') {
@@ -57,13 +94,43 @@ function updateSourceImportFeedback(message, tone = 'error') {
   accountUiState.sourceImportFeedback.tone = tone;
 }
 
-function syncAccountForm() {
-  accountUiState.accountForm.displayName = state.account.displayName || '';
+function updateRemoteDemandFeedback(message, tone = 'error') {
+  accountUiState.remoteDemandFeedback.message = message;
+  accountUiState.remoteDemandFeedback.tone = tone;
 }
 
-function syncAutomationForm() {
-  const automationPermissions = getCurrentUserSettings().automationPermissions;
-  accountUiState.automationForm = {
+function getCurrentSettingsSnapshot() {
+  return getCurrentUserSettings();
+}
+
+function getCurrentProfileSettings() {
+  return getCurrentSettingsSnapshot().profile;
+}
+
+function getCurrentAutomationPermissions() {
+  return getCurrentSettingsSnapshot().automationPermissions;
+}
+
+function getCurrentImportedPaths() {
+  return getCurrentSettingsSnapshot().dataSources.importedPaths;
+}
+
+function getCurrentUploadedFiles() {
+  return getCurrentSettingsSnapshot().dataSources.uploadedFiles;
+}
+
+function getResolvedDisplayName(fallbackDisplayName = '') {
+  const settingsDisplayName = String(getCurrentProfileSettings()?.displayName || '').trim();
+  return settingsDisplayName || fallbackDisplayName || state.account.email.split('@')[0] || 'IntentThread 用户';
+}
+
+function hydrateProfileDraft() {
+  accountUiState.profileDraft.displayName = getResolvedDisplayName(state.account.displayName || '');
+}
+
+function hydrateAutomationDraft() {
+  const automationPermissions = getCurrentAutomationPermissions();
+  accountUiState.automationDraft = {
     mode: automationPermissions.mode,
     forceExternalConfirm: Boolean(automationPermissions.forceExternalConfirm),
     allowCalendarAutomation: Boolean(automationPermissions.allowCalendarAutomation),
@@ -84,9 +151,9 @@ function createSourceImportItems(paths) {
 function syncAccountImportedPaths() {
   if (!state.account.isLoggedIn || !state.account.email) return;
 
-  persistCurrentUserAccountSettings({
+  patchCurrentUserSettings({
     dataSources: {
-      importedPaths: state.sourceImport.items.map((item) => item.path),
+      importedPaths: accountUiState.sourceDraft.items.map((item) => item.path),
     },
   });
 }
@@ -94,7 +161,7 @@ function syncAccountImportedPaths() {
 function syncAccountUploadedFiles(records) {
   if (!state.account.isLoggedIn || !state.account.email) return;
 
-  persistCurrentUserAccountSettings({
+  patchCurrentUserSettings({
     dataSources: {
       uploadedFiles: Array.isArray(records) ? records : [],
     },
@@ -111,11 +178,44 @@ function clearSourceImportTimers() {
 
 function clearSourceImportState() {
   clearSourceImportTimers();
-  state.sourceImport.items = [];
+  accountUiState.sourceDraft.items = [];
   state.sourceImport.isUploading = false;
   state.sourceImport.boundEmail = '';
   state.sourceImport.runToken += 1;
   updateSourceImportFeedback('');
+}
+
+function resetLoginFormState({ clearEmail = false } = {}) {
+  if (clearEmail) {
+    accountUiState.loginForm.email = '';
+  }
+  accountUiState.loginForm.password = '';
+  accountUiState.loginForm.isSubmitting = false;
+  updateLoginFeedback('');
+}
+
+function getDraftOwnerEmail() {
+  return normalizeEmail(state.account.email);
+}
+
+function hydrateSettingsDraftsFromStore(force = false) {
+  if (!state.account.isLoggedIn || !state.account.email) {
+    accountUiState.profileDraft.displayName = '';
+    hydrateAutomationDraft();
+    accountUiState.draftOwnerEmail = '';
+    clearSourceImportState();
+    return;
+  }
+
+  const normalizedEmail = getDraftOwnerEmail();
+  if (!force && accountUiState.draftOwnerEmail === normalizedEmail) {
+    return;
+  }
+
+  hydrateProfileDraft();
+  hydrateAutomationDraft();
+  syncSourceImportStateFromAccount(true);
+  accountUiState.draftOwnerEmail = normalizedEmail;
 }
 
 function syncSourceImportStateFromAccount(force = false) {
@@ -124,54 +224,132 @@ function syncSourceImportStateFromAccount(force = false) {
     return;
   }
 
-  const normalizedEmail = normalizeEmail(state.account.email);
+  const normalizedEmail = getDraftOwnerEmail();
   const shouldReplace =
     force ||
     state.sourceImport.boundEmail !== normalizedEmail ||
-    (!state.sourceImport.isUploading && state.sourceImport.items.length === 0);
+    (!state.sourceImport.isUploading && accountUiState.sourceDraft.items.length === 0);
 
   if (!shouldReplace) return;
 
-  const currentSettings = getCurrentUserSettings();
   clearSourceImportTimers();
-  state.sourceImport.items = createSourceImportItems(currentSettings.dataSources.importedPaths);
+  accountUiState.sourceDraft.items = createSourceImportItems(getCurrentImportedPaths());
   state.sourceImport.isUploading = false;
   state.sourceImport.boundEmail = normalizedEmail;
   state.sourceImport.runToken += 1;
   updateSourceImportFeedback('');
 }
 
-function getUploadOutcome(path, index) {
-  const seed = [...String(path)].reduce((sum, char) => sum + char.charCodeAt(0), index);
-  return seed % 5 !== 0;
+async function uploadRawDataFiles(files, email, signal) {
+  const formData = new FormData();
+  formData.append('email', email);
+
+  files.forEach((file) => {
+    const blob = base64ToBlob(file.contentBase64);
+    formData.append('files', blob, file.name);
+    formData.append('paths', file.path);
+  });
+
+  const response = await fetch(getApiUrl('/api/rawdata'), {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(`上传失败（HTTP ${response.status}）`);
+  }
+
+  return response.json();
+}
+
+function formatRemoteDateTime(value) {
+  if (!value) return '';
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return String(value).replace('T', ' ').slice(0, 16);
+  }
+
+  const pad = (part) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+function mapRemotePriority(priority) {
+  if (priority >= 2) return 'high';
+  if (priority >= 1) return 'medium';
+  return 'low';
+}
+
+function mapRemoteDemandSource(snippet, fallbackCapturedAt) {
+  return {
+    sourceName: snippet?.platform || 'unknown',
+    capturedAt: formatRemoteDateTime(snippet?.create_time || snippet?.created_time || fallbackCapturedAt),
+    snippet: snippet?.content || '',
+  };
+}
+
+function mapRemoteDemand(demand, exportTime) {
+  const identifiedAt = formatRemoteDateTime(exportTime);
+  const createdTime = demand?.created_time || exportTime;
+
+  return {
+    id: demand?.id || `remote-${Date.now()}`,
+    title: demand?.title || '未命名需求',
+    summary: demand?.summary || '暂无摘要',
+    status: 'pending',
+    priority: mapRemotePriority(Number(demand?.priority ?? 0)),
+    confidence: Number(demand?.confidence ?? 0),
+    identifiedAt,
+    permissionMode: '每次询问我',
+    sources: Array.isArray(demand?.source_snippets)
+      ? demand.source_snippets.map((snippet) => mapRemoteDemandSource(snippet, createdTime))
+      : [],
+    solutions: [],
+    solutionContent: String(demand?.contents || ''),
+    history: [
+      {
+        time: identifiedAt || nowLabel(),
+        text: '已从远端接口同步需求卡片。',
+      },
+    ],
+  };
+}
+
+async function fetchRemoteDemandPayload() {
+  const response = await fetch(getApiUrl('/api/demand'), {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`远端请求失败（HTTP ${response.status}）`);
+  }
+
+  return response.json();
 }
 
 function finalizeSourceUpload() {
   clearSourceImportTimers();
   state.sourceImport.isUploading = false;
+  activeUploadController = null;
   void persistBoardState();
+  void persistUserSettings();
 }
 
 function checkSourceUploadCompletion(runToken) {
   if (state.sourceImport.runToken !== runToken) return;
 
-  const completed = state.sourceImport.items.every((item) => item.status === 'success' || item.status === 'failed');
+  const completed = accountUiState.sourceDraft.items.every((item) => item.status === 'success' || item.status === 'failed');
   if (!completed) return;
 
-  const successItems = state.sourceImport.items.filter((item) => item.status === 'success');
-  const failedItems = state.sourceImport.items.filter((item) => item.status === 'failed');
-  const uploadedFiles = Array.isArray(getCurrentUserSettings().dataSources.uploadedFiles)
-    ? getCurrentUserSettings().dataSources.uploadedFiles
-    : [];
-  const successRecords = successItems.map((item) => ({
-    id: `${Date.now()}-${item.id}`,
-    name: getSourceFileName(item.path),
-    path: item.path,
-    uploadedAt: nowLabel(),
-  }));
-
-  syncAccountUploadedFiles(uploadedFiles.concat(successRecords));
-  state.sourceImport.items = failedItems.map((item) => ({
+  const successItems = accountUiState.sourceDraft.items.filter((item) => item.status === 'success');
+  const failedItems = accountUiState.sourceDraft.items.filter((item) => item.status === 'failed');
+  accountUiState.sourceDraft.items = failedItems.map((item) => ({
     ...item,
     progress: 0,
     status: 'idle',
@@ -190,44 +368,9 @@ function checkSourceUploadCompletion(runToken) {
   finalizeSourceUpload();
 }
 
-function startUploadForItem(item, index, runToken) {
-  const startDelay = index * 220;
-  const startTimer = setTimeout(() => {
-    if (!state.sourceImport.isUploading || state.sourceImport.runToken !== runToken) return;
-
-    item.status = 'uploading';
-    item.statusText = '正在上传...';
-
-    const step = 12 + (index % 3) * 5;
-    const intervalId = setInterval(() => {
-      if (!state.sourceImport.isUploading || state.sourceImport.runToken !== runToken) {
-        clearInterval(intervalId);
-        return;
-      }
-
-      item.progress = Math.min(100, item.progress + step);
-      item.statusText = `已上传 ${item.progress}%`;
-
-      if (item.progress >= 100) {
-        clearInterval(intervalId);
-        const isSuccess = getUploadOutcome(item.path, index);
-        item.status = isSuccess ? 'success' : 'failed';
-        item.statusText = isSuccess ? '上传成功，已纳入源数据列表。' : '上传失败，请重新提交该文件。';
-        checkSourceUploadCompletion(runToken);
-      }
-    }, 180);
-
-    state.sourceImport.timerIds.push(intervalId);
-  }, startDelay);
-
-  state.sourceImport.timerIds.push(startTimer);
-}
-
 export function initAccountSettings(forceImportSync = true) {
-  if (forceImportSync || !initialized) {
-    syncAccountForm();
-    syncAutomationForm();
-    syncSourceImportStateFromAccount(forceImportSync);
+  if (forceImportSync || !initialized || accountUiState.draftOwnerEmail !== getDraftOwnerEmail()) {
+    hydrateSettingsDraftsFromStore(true);
     accountUiState.loginForm.email = state.account.email ?? '';
     accountUiState.loginForm.password = '';
   }
@@ -236,20 +379,24 @@ export function initAccountSettings(forceImportSync = true) {
 }
 
 export function getCurrentAccountSettings() {
-  return getCurrentUserSettings();
+  return getCurrentSettingsSnapshot();
 }
 
 export function getAccountPanelInitials() {
   return getAccountInitials(state.account.displayName, state.account.email);
 }
 
+export function isProfileDirty() {
+  return accountUiState.profileDraft.displayName.trim() !== getResolvedDisplayName(state.account.displayName || '');
+}
+
 export function isAutomationDirty() {
-  const automationPermissions = getCurrentUserSettings().automationPermissions;
+  const automationPermissions = getCurrentAutomationPermissions();
   return (
-    accountUiState.automationForm.mode !== automationPermissions.mode ||
-    accountUiState.automationForm.forceExternalConfirm !== Boolean(automationPermissions.forceExternalConfirm) ||
-    accountUiState.automationForm.allowCalendarAutomation !== Boolean(automationPermissions.allowCalendarAutomation) ||
-    accountUiState.automationForm.allowBrowserAutomation !== Boolean(automationPermissions.allowBrowserAutomation)
+    accountUiState.automationDraft.mode !== automationPermissions.mode ||
+    accountUiState.automationDraft.forceExternalConfirm !== Boolean(automationPermissions.forceExternalConfirm) ||
+    accountUiState.automationDraft.allowCalendarAutomation !== Boolean(automationPermissions.allowCalendarAutomation) ||
+    accountUiState.automationDraft.allowBrowserAutomation !== Boolean(automationPermissions.allowBrowserAutomation)
   );
 }
 
@@ -259,7 +406,11 @@ export function openAccountPanel() {
     return;
   }
 
-  initAccountSettings();
+  if (!initialized || accountUiState.draftOwnerEmail !== getDraftOwnerEmail()) {
+    hydrateSettingsDraftsFromStore(true);
+    initialized = true;
+  }
+  accountUiState.loginModalOpen = false;
   accountUiState.accountPanelOpen = true;
 }
 
@@ -268,20 +419,21 @@ export function closeAccountPanel() {
 }
 
 export function openLoginModal() {
-  updateLoginFeedback('');
-  accountUiState.loginForm.isSubmitting = false;
-  accountUiState.loginForm.password = '';
+  accountUiState.accountPanelOpen = false;
+  resetLoginFormState();
   accountUiState.loginModalOpen = true;
 }
 
 export function closeLoginModal() {
   accountUiState.loginModalOpen = false;
-  accountUiState.loginForm.isSubmitting = false;
-  accountUiState.loginForm.password = '';
-  updateLoginFeedback('');
+  resetLoginFormState();
 }
 
 export function toggleAccountPanel() {
+  if (Date.now() < suppressAccountToggleUntil) {
+    return;
+  }
+
   if (!state.account.isLoggedIn) {
     if (accountUiState.loginModalOpen) {
       closeLoginModal();
@@ -334,8 +486,13 @@ export async function submitLogin() {
     };
 
     syncDemandsForCurrentUser();
+    state.account.displayName = getResolvedDisplayName(state.account.displayName);
+    suppressAccountToggleUntil = Date.now() + 500;
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    closeAllAccountUi();
     initAccountSettings(true);
-    closeLoginModal();
     await persistBoardState();
   } catch (error) {
     console.error('Failed to complete login flow:', error);
@@ -348,14 +505,20 @@ export async function submitLogin() {
 export async function saveAccountProfile() {
   if (!state.account.isLoggedIn) return;
 
-  const displayName = accountUiState.accountForm.displayName.trim();
+  const displayName = accountUiState.profileDraft.displayName.trim();
   if (!displayName) return;
 
+  patchCurrentUserSettings({
+    profile: {
+      displayName,
+    },
+  });
   state.account = {
     ...state.account,
     displayName,
   };
-  syncAccountForm();
+  hydrateProfileDraft();
+  await persistUserSettings();
   await persistBoardState();
 }
 
@@ -367,12 +530,39 @@ export function setActiveAccountSection(section) {
 export async function saveAutomationSettings() {
   if (!state.account.isLoggedIn) return;
   await nextTick();
-  const persistedSettings = persistCurrentUserAccountSettings({
+  patchCurrentUserSettings({
     automationPermissions: {
-      ...accountUiState.automationForm,
+      ...accountUiState.automationDraft,
     },
   });
-  await persistBoardState();
+  await persistUserSettings();
+}
+
+export async function fetchRemoteDemands() {
+  if (!state.account.isLoggedIn || accountUiState.isFetchingRemoteDemands) return;
+
+  accountUiState.isFetchingRemoteDemands = true;
+  updateRemoteDemandFeedback('正在从远端获取需求卡片...', 'success');
+
+  try {
+    const payload = await fetchRemoteDemandPayload();
+    const exportTime = payload?.export_time ?? nowLabel();
+    const intents = Array.isArray(payload?.intents) ? payload.intents : [];
+    const mappedDemands = intents.map((intent) => mapRemoteDemand(intent, exportTime));
+
+    replaceCurrentUserWorkspace(mappedDemands);
+    state.filters.status = 'all';
+    state.currentView = 'list';
+    persistCurrentUserWorkspace();
+    await persistBoardState();
+
+    updateRemoteDemandFeedback(`已从远端同步 ${mappedDemands.length} 张需求卡片。`, 'success');
+  } catch (error) {
+    console.error('Failed to fetch remote demands:', error);
+    updateRemoteDemandFeedback(error instanceof Error ? error.message : '远端获取失败，请稍后重试。');
+  } finally {
+    accountUiState.isFetchingRemoteDemands = false;
+  }
 }
 
 export async function pickSourceFiles() {
@@ -398,28 +588,31 @@ export async function pickSourceFiles() {
   }
 
   const importedPaths = Array.isArray(result.paths) ? result.paths : [];
-  state.sourceImport.items = createSourceImportItems(importedPaths);
+  accountUiState.sourceDraft.items = createSourceImportItems(importedPaths);
   syncAccountImportedPaths();
   updateSourceImportFeedback(`已选择 ${importedPaths.length} 个文件，提交后开始上传。`, 'success');
   await persistBoardState();
+  await persistUserSettings();
 }
 
 export function removeSourceImportItem(itemId) {
   if (state.sourceImport.isUploading) return;
 
-  state.sourceImport.items = state.sourceImport.items.filter((item) => item.id !== itemId);
+  accountUiState.sourceDraft.items = accountUiState.sourceDraft.items.filter((item) => item.id !== itemId);
   syncAccountImportedPaths();
   void persistBoardState();
+  void persistUserSettings();
 }
 
 export function submitSourceUpload() {
   if (!state.account.isLoggedIn) return;
 
   if (state.sourceImport.isUploading) {
+    activeUploadController?.abort();
     clearSourceImportTimers();
     state.sourceImport.runToken += 1;
     state.sourceImport.isUploading = false;
-    state.sourceImport.items = state.sourceImport.items.map((item) => ({
+    accountUiState.sourceDraft.items = accountUiState.sourceDraft.items.map((item) => ({
       ...item,
       progress: 0,
       status: 'idle',
@@ -427,10 +620,11 @@ export function submitSourceUpload() {
     }));
     syncAccountImportedPaths();
     updateSourceImportFeedback('已取消上传，可重新调整文件列表。');
+    void persistUserSettings();
     return;
   }
 
-  if (!state.sourceImport.items.length) {
+  if (!accountUiState.sourceDraft.items.length) {
     updateSourceImportFeedback('请先选择至少一个文件。');
     return;
   }
@@ -438,24 +632,98 @@ export function submitSourceUpload() {
   clearSourceImportTimers();
   state.sourceImport.runToken += 1;
   state.sourceImport.isUploading = true;
-  state.sourceImport.items = state.sourceImport.items.map((item) => ({
+  activeUploadController = new AbortController();
+  accountUiState.sourceDraft.items = accountUiState.sourceDraft.items.map((item) => ({
     ...item,
-    progress: 0,
+    progress: 15,
     status: 'uploading',
-    statusText: '等待上传...',
+    statusText: '准备上传...',
   }));
   updateSourceImportFeedback('文件上传中，请稍候...', 'success');
 
   const currentRunToken = state.sourceImport.runToken;
-  state.sourceImport.items.forEach((item, index) => {
-    startUploadForItem(item, index, currentRunToken);
-  });
+  void (async () => {
+    try {
+      const sourcePicker = getSourcePicker();
+      if (!sourcePicker?.readFiles) {
+        throw new Error('当前环境不支持读取本地文件内容。');
+      }
+
+      const readResult = await sourcePicker.readFiles(accountUiState.sourceDraft.items.map((item) => item.path));
+      if (!readResult?.ok) {
+        throw new Error(readResult?.error || '读取本地文件失败。');
+      }
+      if (state.sourceImport.runToken !== currentRunToken) return;
+
+      accountUiState.sourceDraft.items = accountUiState.sourceDraft.items.map((item) => ({
+        ...item,
+        progress: 55,
+        status: 'uploading',
+        statusText: '正在上传到服务端...',
+      }));
+
+      const payload = await uploadRawDataFiles(
+        Array.isArray(readResult.files) ? readResult.files : [],
+        state.account.email,
+        activeUploadController?.signal
+      );
+      if (state.sourceImport.runToken !== currentRunToken) return;
+
+      const uploaded = Array.isArray(payload?.uploaded) ? payload.uploaded : [];
+      const failed = Array.isArray(payload?.failed) ? payload.failed : [];
+      const uploadedByPath = new Map(uploaded.map((record) => [record.path, record]));
+      const failedByPath = new Map(failed.map((record) => [record.path, record]));
+
+      accountUiState.sourceDraft.items = accountUiState.sourceDraft.items.map((item) => {
+        const successRecord = uploadedByPath.get(item.path);
+        const failedRecord = failedByPath.get(item.path);
+        if (successRecord) {
+          return {
+            ...item,
+            progress: 100,
+            status: 'success',
+            statusText: '上传成功，已纳入源数据列表。',
+          };
+        }
+
+        return {
+          ...item,
+          progress: 100,
+          status: 'failed',
+          statusText: failedRecord?.error || '上传失败，请重新提交该文件。',
+        };
+      });
+
+      const uploadedFiles = Array.isArray(getCurrentUploadedFiles()) ? getCurrentUploadedFiles() : [];
+      const successRecords = uploaded.map((record, index) => ({
+        id: record.stored_id || `${Date.now()}-${index}-${record.name}`,
+        name: record.name,
+        path: record.path,
+        uploadedAt: formatRemoteDateTime(record.uploaded_at) || nowLabel(),
+      }));
+      syncAccountUploadedFiles(uploadedFiles.concat(successRecords));
+      checkSourceUploadCompletion(currentRunToken);
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+
+      console.error('Failed to upload source files:', error);
+      if (state.sourceImport.runToken !== currentRunToken) return;
+      accountUiState.sourceDraft.items = accountUiState.sourceDraft.items.map((item) => ({
+        ...item,
+        progress: 0,
+        status: 'failed',
+        statusText: '上传失败，请重新提交该文件。',
+      }));
+      updateSourceImportFeedback(error instanceof Error ? error.message : '上传失败，请稍后重试。');
+      finalizeSourceUpload();
+    }
+  })();
 }
 
 export async function handleLogout() {
   try {
     persistCurrentUserWorkspace();
-    persistCurrentUserAccountSettings();
+    patchCurrentUserSettings();
     state.account = {
       isLoggedIn: false,
       displayName: '',
@@ -469,6 +737,7 @@ export async function handleLogout() {
     closeAccountPanel();
     closeLoginModal();
     await persistBoardState();
+    await persistUserSettings();
   } catch (error) {
     console.error('Failed to complete logout flow:', error);
     closeAccountPanel();
@@ -494,5 +763,6 @@ export function closeAllAccountUi() {
 
 export async function initAccountStore() {
   await hydrateBoardState();
+  await hydrateUserSettings();
   initAccountSettings(true);
 }
